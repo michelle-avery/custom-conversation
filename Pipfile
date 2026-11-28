@@ -24,3 +24,4 @@ dbus-fast = "*"
 
 [requires]
 python_version = "3.14"
+python_full_version = "3.14.8"
