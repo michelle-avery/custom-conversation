@@ -2,6 +2,8 @@
 
 import ast
 from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractContextManager
+from inspect import signature
 import json
 from typing import TYPE_CHECKING, Any, Literal, Union, cast
 
@@ -74,6 +76,16 @@ from .providers import anthropic
 
 # Max number of back and forth with the LLM to generate a response
 MAX_TOOL_ITERATIONS = 10
+
+
+def _async_get_chat_session(
+    hass: HomeAssistant, user_input: conversation.ConversationInput
+) -> AbstractContextManager[chat_session.ChatSession]:
+    """Pass the request context on Core versions that accept it."""
+    get_session = chat_session.async_get_chat_session
+    if "context" in signature(get_session).parameters:
+        return get_session(hass, user_input.conversation_id, context=user_input.context)
+    return get_session(hass, user_input.conversation_id)
 
 
 def _fix_invalid_arguments(value: Any) -> Any:
@@ -458,9 +470,7 @@ class CustomConversationEntity(
         if options.get(CONF_AGENTS_SECTION, {}).get(CONF_ENABLE_HASS_AGENT):
             LOGGER.debug("Processing with Home Assistant agent")
             with (
-                chat_session.async_get_chat_session(
-                    self.hass, user_input.conversation_id
-                ) as session,
+                _async_get_chat_session(self.hass, user_input) as session,
                 async_get_chat_log(self.hass, session, user_input) as chat_log,
             ):
                 result = await self._async_handle_message_with_hass(user_input)
@@ -495,9 +505,7 @@ class CustomConversationEntity(
             LOGGER.debug("Processing with LLM agent")
             try:
                 with (
-                    chat_session.async_get_chat_session(
-                        self.hass, user_input.conversation_id
-                    ) as session,
+                    _async_get_chat_session(self.hass, user_input) as session,
                     async_get_chat_log(self.hass, session, user_input) as chat_log,
                 ):
                     LOGGER.debug("Trying to handle the message with LLM")

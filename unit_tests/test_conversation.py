@@ -1,4 +1,5 @@
 """Unit tests for the Custom Conversation component."""
+from contextlib import nullcontext
 import json
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -29,7 +30,7 @@ from homeassistant.components import conversation
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import intent, llm
+from homeassistant.helpers import chat_session, intent, llm
 from homeassistant.setup import async_setup_component
 
 
@@ -85,6 +86,57 @@ async def test_custom_conversation_tries_hass_agent_first(hass: HomeAssistant, c
         result = await conversation.async_converse(hass, "hello", "test-conversation-id", Context(), agent_id=config_entry.entry_id)
     assert result.conversation_id == "test-conversation-id"
     assert mock_process_hass.called
+
+@pytest.mark.parametrize("agent_option", [CONF_ENABLE_HASS_AGENT, CONF_ENABLE_LLM_AGENT])
+@pytest.mark.parametrize("supports_context", [False, True])
+async def test_custom_conversation_chat_session_context(
+    hass: HomeAssistant,
+    config_entry: CustomConversationConfigEntry,
+    agent_option: str,
+    supports_context: bool,
+):
+    """Test both agents with the old and new chat session signatures."""
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={**config_entry.options, CONF_AGENTS_SECTION: {agent_option: True}},
+    )
+    user_input = conversation.ConversationInput(
+        text="hello",
+        context=Context(),
+        conversation_id="test-conversation-id",
+        device_id=None,
+        satellite_id=None,
+        language="en",
+        agent_id=config_entry.entry_id,
+    )
+    response = intent.IntentResponse(language="en", intent=Mock())
+    result = conversation.ConversationResult(response, user_input.conversation_id)
+    entity = CustomConversationEntity(config_entry, Mock(), hass)
+    entity.hass = hass
+    session = chat_session.ChatSession("test-conversation-id")
+
+    def legacy_session(hass, conversation_id):
+        return nullcontext(session)
+
+    def session_with_context(hass, conversation_id, *, context):
+        assert context is user_input.context
+        return nullcontext(session)
+
+    with (
+        patch.object(
+            chat_session,
+            "async_get_chat_session",
+            session_with_context if supports_context else legacy_session,
+        ),
+        patch.object(entity, "_async_handle_message_with_hass", return_value=result),
+        patch.object(entity, "_async_handle_message_with_llm", return_value=(result, {})),
+        patch.object(entity, "_async_fire_conversation_ended"),
+    ):
+        actual = await entity.async_process(user_input)
+
+    assert actual.conversation_id == user_input.conversation_id
+    assert actual.response is response
+
 
 async def test_custom_conversation_rate_limit_error(hass: HomeAssistant, config_entry: CustomConversationConfigEntry):
     """Test that rate limit errors are properly handled and event is fired."""
