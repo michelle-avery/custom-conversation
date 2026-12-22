@@ -23,6 +23,9 @@ CONFIGURING_SECONDARY_PROVIDER = "configuring_secondary_provider"
 
 DEFAULT_PROVIDER = "openai"
 
+SUBENTRY_TYPE_AI_TASK = "ai_task_data"
+DEFAULT_AI_TASK_NAME = "Custom Conversation AI Task"
+
 SERVICE_GENERATE_IMAGE = "generate_image"
 CONF_ENABLE_HASS_AGENT = "enable_home_assistant_agent"
 CONF_ENABLE_LLM_AGENT = "enable_llm_agent"
@@ -33,6 +36,7 @@ CONF_IGNORED_INTENTS = "ignored_intents"
 
 CONF_MAX_TOKENS = "max_tokens"
 DEFAULT_MAX_TOKENS = 150
+DEFAULT_AI_TASK_MAX_TOKENS = 3000
 CONF_TOP_P = "top_p"
 DEFAULT_TOP_P = 1.0
 CONF_TEMPERATURE = "temperature"

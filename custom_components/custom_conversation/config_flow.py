@@ -5,11 +5,20 @@ from __future__ import annotations
 from typing import Any
 
 from litellm.exceptions import APIConnectionError, AuthenticationError
+import requests
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
-from homeassistant.const import CONF_LLM_HASS_API
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import (
+    SOURCE_USER,
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigSubentryFlow,
+    OptionsFlow,
+    SubentryFlowResult,
+)
+from homeassistant.const import CONF_LLM_HASS_API, CONF_MODEL, CONF_NAME
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult, section
 from homeassistant.helpers import intent, llm
 from homeassistant.helpers.selector import (
@@ -64,6 +73,8 @@ from .const import (
     CONF_TOP_P,
     CONFIG_VERSION,
     CONFIGURING_SECONDARY_PROVIDER,
+    DEFAULT_AI_TASK_MAX_TOKENS,
+    DEFAULT_AI_TASK_NAME,
     DEFAULT_API_PROMPT_BASE,
     DEFAULT_API_PROMPT_DEVICE_KNOWN_LOCATION,
     DEFAULT_API_PROMPT_DEVICE_UNKNOWN_LOCATION,
@@ -78,6 +89,7 @@ from .const import (
     DEFAULT_TOP_P,
     DOMAIN,
     LOGGER,
+    SUBENTRY_TYPE_AI_TASK,
 )
 from .providers import SUPPORTED_PROVIDERS, LiteLLMProvider, get_provider
 
@@ -490,6 +502,96 @@ class CustomConversationConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> OptionsFlow:
         """Create the options flow."""
         return CustomConversationOptionsFlow(config_entry)
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(
+        cls, config_entry: ConfigEntry
+    ) -> dict[str, type[ConfigSubentryFlow]]:
+        """Return subentries supported by this integration."""
+        return {SUBENTRY_TYPE_AI_TASK: AITaskDataFlowHandler}
+
+
+class AITaskDataFlowHandler(ConfigSubentryFlow):
+    """Handle the AI task subentry flow."""
+
+    options: dict[str, Any]
+
+    @property
+    def _is_new(self) -> bool:
+        """Return if this is a new subentry."""
+        return self.source == SOURCE_USER
+
+    async def _async_get_models(self) -> list[str]:
+        """Get the models the provider offers, or an empty list if unavailable."""
+        data = self._get_entry().data
+        provider = get_provider(data[CONF_PRIMARY_PROVIDER])
+        if provider is None:
+            return []
+        try:
+            return await self.hass.async_add_executor_job(
+                provider.get_supported_models,
+                data.get(CONF_PRIMARY_BASE_URL),
+                data.get(CONF_PRIMARY_API_KEY),
+            )
+        except requests.RequestException as err:
+            # The model can still be typed in, so this shouldn't block the flow
+            LOGGER.warning("Could not fetch the list of models: %s", err)
+            return []
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Add an AI task."""
+        self.options = {
+            CONF_MODEL: self._get_entry().data.get(CONF_PRIMARY_CHAT_MODEL),
+            CONF_MAX_TOKENS: DEFAULT_AI_TASK_MAX_TOKENS,
+        }
+        return await self.async_step_init()
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Reconfigure an AI task."""
+        self.options = dict(self._get_reconfigure_subentry().data)
+        return await self.async_step_init()
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Manage the AI task options."""
+        if self._get_entry().state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+
+        if user_input is not None:
+            if self._is_new:
+                return self.async_create_entry(
+                    title=user_input.pop(CONF_NAME), data=user_input
+                )
+            return self.async_update_and_abort(
+                self._get_entry(),
+                self._get_reconfigure_subentry(),
+                data=user_input,
+            )
+
+        schema: dict[Any, Any] = {}
+        if self._is_new:
+            schema[vol.Required(CONF_NAME, default=DEFAULT_AI_TASK_NAME)] = str
+        schema[vol.Required(CONF_MODEL)] = SelectSelector(
+            SelectSelectorConfig(
+                options=await self._async_get_models(), custom_value=True, sort=True
+            )
+        )
+        schema[vol.Required(CONF_MAX_TOKENS)] = vol.All(
+            vol.Coerce(int), vol.Range(min=1)
+        )
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(schema), self.options
+            ),
+        )
 
 
 class CustomConversationOptionsFlow(OptionsFlow):

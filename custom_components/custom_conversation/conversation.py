@@ -27,7 +27,6 @@ from homeassistant.components.conversation.chat_log import (
     UserContent,
     async_get_chat_log,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LLM_HASS_API, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -391,9 +390,6 @@ class CustomConversationEntity(
         """When entity is added to Home Assistant."""
         await super().async_added_to_hass()
         conversation.async_set_agent(self.hass, self.entry, self)
-        self.entry.async_on_unload(
-            self.entry.add_update_listener(self._async_entry_update_listener)
-        )
 
     async def async_will_remove_from_hass(self) -> None:
         """When entity will be removed from Home Assistant."""
@@ -695,8 +691,14 @@ class CustomConversationEntity(
         tools: list[ChatCompletionToolParam] | None,
         conversation_id: str,
         prompt: Union["PromptClient", None] = None,
+        model: str | None = None,
+        max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> AsyncGenerator[AssistantContentDeltaDict, None]:
-        """Generate a completion stream from the LLM."""
+        """Generate a completion stream from the LLM.
+
+        The model and max_tokens default to the ones configured on the entry.
+        """
         cleaned_input = {
             "messages": messages,
             "tools": tools,
@@ -713,7 +715,7 @@ class CustomConversationEntity(
         )
         generation_id = get_langfuse_client().get_current_observation_id()
         existing_trace_id = get_langfuse_client().get_current_trace_id()
-        primary_model = f"{entry.data.get(CONF_PRIMARY_PROVIDER)}/{entry.data.get(CONF_PRIMARY_CHAT_MODEL)}"
+        primary_model = f"{entry.data.get(CONF_PRIMARY_PROVIDER)}/{model or entry.data.get(CONF_PRIMARY_CHAT_MODEL)}"
         secondary_model = (
             f"{entry.data.get(CONF_SECONDARY_PROVIDER)}/{entry.data.get(CONF_SECONDARY_CHAT_MODEL)}"
             if entry.data.get(CONF_SECONDARY_PROVIDER_ENABLED)
@@ -753,7 +755,8 @@ class CustomConversationEntity(
 
         router = Router(model_list=model_list, fallbacks=fallbacks)
 
-        max_tokens = entry.options.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS)
+        if max_tokens is None:
+            max_tokens = entry.options.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS)
 
         langfuse_params = entry.options.get(CONF_LANGFUSE_SECTION, {})
 
@@ -778,6 +781,8 @@ class CustomConversationEntity(
             if langfuse_params.get(CONF_LANGFUSE_TRACING_ENABLED)
             else None,
         }
+        if response_format:
+            completion_kwargs["response_format"] = response_format
 
         try:
             raw_stream: AsyncGenerator[
@@ -806,13 +811,6 @@ class CustomConversationEntity(
                 "acompletion kwargs (sensitive info removed): %s", debug_kwargs
             )
             raise HomeAssistantError("Error generating LLM completion stream") from err
-
-    async def _async_entry_update_listener(
-        self, hass: HomeAssistant, entry: ConfigEntry
-    ) -> None:
-        """Handle options update."""
-        # Reload as we update device info + entity name + supported features
-        await hass.config_entries.async_reload(entry.entry_id)
 
     async def _async_fire_card_requested_event(
         self, conversation_id: str, device_id: str, card: dict

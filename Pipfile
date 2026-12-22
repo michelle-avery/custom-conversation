@@ -21,6 +21,7 @@ pytest-cov = "*"
 pytest-asyncio = "*"
 python-dotenv = "*"
 dbus-fast = "*"
+pyturbojpeg = "==1.8.3"
 
 [requires]
 python_version = "3.14"
