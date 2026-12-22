@@ -160,6 +160,30 @@ this is more accurately a "tool call" rather than a true "intent", the consisten
 agent or the LLM agent.
 - `affected_entity:*` - The entity ID's successfully acted on by the intent or tool call.
 
+## AI Tasks
+
+The integration can also be used for Home Assistant's [AI Task](https://www.home-assistant.io/integrations/ai_task) actions, including
+structured output. On the integration's page, choose "Add AI task" and select a model and the maximum number of tokens for the reply. Each AI task has its own model and
+token limit; the provider, credentials, fallback provider, temperature and top P are the ones configured for the integration.
+The model needs to support structured output (`response_format` with a JSON schema) to use `structure`.
+
+Images (including camera snapshots) and PDF files can be sent along as `attachments`, if both the provider and the model support them. Image generation is not supported.
+
+```yaml
+action: ai_task.generate_data
+data:
+  task_name: test
+  entity_id: ai_task.custom_conversation_ai_task
+  instructions: "How many legs do a chicken and a dog have together?"
+  structure:
+    legs:
+      selector:
+        number:
+response_variable: result
+```
+
+The reply is then available as `result.data.legs`. Fields without `required: true` can be `null` in the reply.
+
 ## Events
 
 The component publishes detailed events for conversation tracking:
