@@ -1,4 +1,5 @@
 """Tests for the AI Task platform."""
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -13,7 +14,7 @@ from custom_components.custom_conversation.const import (
     DOMAIN,
     SUBENTRY_TYPE_AI_TASK,
 )
-from homeassistant.components import ai_task
+from homeassistant.components import ai_task, media_source
 from homeassistant.config_entries import SOURCE_USER, ConfigSubentryData
 from homeassistant.const import CONF_MODEL
 from homeassistant.core import HomeAssistant
@@ -116,6 +117,7 @@ async def test_entities(hass: HomeAssistant, ai_task_entry: MockConfigEntry):
     assert (
         hass.states.get(ENTITY_ID).attributes["supported_features"]
         == ai_task.AITaskEntityFeature.GENERATE_DATA
+        | ai_task.AITaskEntityFeature.SUPPORT_ATTACHMENTS
     )
     subentry_id = next(iter(ai_task_entry.subentries))
     assert er.async_get(hass).async_get(ENTITY_ID).config_subentry_id == subentry_id
@@ -227,6 +229,84 @@ async def test_generate_empty_reply(
     mock_completion.reply = ""
     with pytest.raises(HomeAssistantError, match="empty reply"):
         await _generate(hass)
+
+
+async def _generate_with_files(hass: HomeAssistant, files: dict[Path, str]) -> dict:
+    """Call the generate data action with files as attachments."""
+    with patch(
+        "homeassistant.components.media_source.async_resolve_media",
+        side_effect=[
+            media_source.PlayMedia(url="", mime_type=mime_type, path=path)
+            for path, mime_type in files.items()
+        ],
+    ):
+        return await _generate(
+            hass,
+            attachments=[
+                {
+                    "media_content_id": f"media-source://media/{path.name}",
+                    "media_content_type": mime_type,
+                }
+                for path, mime_type in files.items()
+            ],
+        )
+
+
+async def test_generate_with_attachments(
+    hass: HomeAssistant,
+    ai_task_entry: MockConfigEntry,
+    mock_completion: AsyncMock,
+    tmp_path: Path,
+):
+    """Test that images and PDF files are sent along with the instructions."""
+    mock_completion.reply = "A door"
+    (image := tmp_path / "door.jpg").write_bytes(b"image")
+    (pdf := tmp_path / "manual.pdf").write_bytes(b"pdf")
+
+    result = await _generate_with_files(
+        hass, {image: "image/jpeg", pdf: "application/pdf"}
+    )
+
+    assert result["data"] == "A door"
+    assert mock_completion.call_args.kwargs["messages"][1] == {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "Count the legs"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/jpeg;base64,aW1hZ2U="},
+            },
+            {
+                "type": "file",
+                "file": {
+                    "filename": "manual.pdf",
+                    "file_data": "data:application/pdf;base64,cGRm",
+                },
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "mime_type", "error"),
+    [
+        ("song.mp3", "audio/mpeg", "Only images and PDF files"),
+        ("missing.jpg", "image/jpeg", "Could not read attachment"),
+    ],
+)
+async def test_generate_with_invalid_attachment(
+    hass: HomeAssistant,
+    ai_task_entry: MockConfigEntry,
+    mock_completion: AsyncMock,
+    tmp_path: Path,
+    name: str,
+    mime_type: str,
+    error: str,
+):
+    """Test that unusable attachments raise an error before anything is sent."""
+    with pytest.raises(HomeAssistantError, match=error):
+        await _generate_with_files(hass, {tmp_path / name: mime_type})
+    mock_completion.assert_not_called()
 
 
 def test_adjust_schema_nested():

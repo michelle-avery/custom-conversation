@@ -1,5 +1,6 @@
 """AI Task support for Custom Conversation."""
 
+import base64
 import re
 from typing import Any
 
@@ -110,12 +111,46 @@ def _parse_structured_reply(text: str) -> dict[str, Any]:
         ) from err
 
 
+def _format_attachments(
+    attachments: list[conversation.Attachment],
+) -> list[dict[str, Any]]:
+    """Read attachments and convert them to Chat Completions content parts."""
+    parts: list[dict[str, Any]] = []
+    for attachment in attachments:
+        mime_type = attachment.mime_type
+        if not mime_type.startswith(("image/", "application/pdf")):
+            raise HomeAssistantError(
+                "Only images and PDF files are supported as attachments,"
+                f" `{attachment.media_content_id}` is {mime_type}"
+            )
+        try:
+            content = base64.b64encode(attachment.path.read_bytes()).decode()
+        except OSError as err:
+            raise HomeAssistantError(
+                f"Could not read attachment `{attachment.media_content_id}`: {err}"
+            ) from err
+        data_url = f"data:{mime_type};base64,{content}"
+        if mime_type.startswith("image/"):
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        else:
+            parts.append(
+                {
+                    "type": "file",
+                    "file": {"filename": attachment.path.name, "file_data": data_url},
+                }
+            )
+    return parts
+
+
 class CustomConversationAITaskEntity(ai_task.AITaskEntity):
     """Custom Conversation AI Task entity."""
 
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_supported_features = ai_task.AITaskEntityFeature.GENERATE_DATA
+    _attr_supported_features = (
+        ai_task.AITaskEntityFeature.GENERATE_DATA
+        | ai_task.AITaskEntityFeature.SUPPORT_ATTACHMENTS
+    )
 
     # Send requests exactly like the conversation agent does
     _async_generate_completion = CustomConversationEntity._async_generate_completion
@@ -173,6 +208,19 @@ class CustomConversationAITaskEntity(ai_task.AITaskEntity):
         messages: list[ChatCompletionMessageParam] = [
             _convert_content_to_param(content) for content in chat_log.content
         ]
+
+        # Attachments belong to the instructions, which are the last message
+        instructions = chat_log.content[-1]
+        if (
+            isinstance(instructions, conversation.UserContent)
+            and instructions.attachments
+        ):
+            messages[-1]["content"] = [
+                {"type": "text", "text": instructions.content},
+                *await self.hass.async_add_executor_job(
+                    _format_attachments, instructions.attachments
+                ),
+            ]
 
         for _iteration in range(MAX_TOOL_ITERATIONS):
             try:
